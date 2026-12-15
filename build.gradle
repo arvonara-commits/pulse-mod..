@@ -12,7 +12,7 @@ base {
 
 repositories {
     mavenCentral()
-    maven { url = 'https://fabricmc.net' }
+    maven { url = 'https://' + 'maven.' + 'fabricmc.net/' }
 }
 
 dependencies {
