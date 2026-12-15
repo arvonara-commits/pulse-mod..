@@ -14,7 +14,7 @@ import net.minecraft.client.gui.Click;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.option.KeyBinding;
-import net.minecraft.client.render.RenderLayer;
+import net.minecraft.client.render.RenderLayers;
 import net.minecraft.client.render.RenderTickCounter;
 import net.minecraft.client.render.VertexConsumer;
 import net.minecraft.client.render.VertexConsumerProvider;
@@ -268,13 +268,13 @@ public class PulseVisualsClient implements ClientModInitializer {
         VertexConsumerProvider consumers = context.consumers();
         if (matrices == null || consumers == null) return;
 
-        Vec3d cam = client.gameRenderer.getCamera().getPos();
-        float tickDelta = client.getRenderTickCounter().getTickDelta(true);
+        Vec3d cam = client.gameRenderer.getCamera().getCameraPos();
+        float tickDelta = client.getRenderTickCounter().getTickProgress(true);
 
         matrices.push();
         matrices.translate(-cam.x, -cam.y, -cam.z);
 
-        VertexConsumer lines = consumers.getBuffer(RenderLayer.getLines());
+        VertexConsumer lines = consumers.getBuffer(RenderLayers.getLines());
 
         if (waypointsEnabled) {
             for (Waypoint wp : waypoints) {
