@@ -1,20 +1,23 @@
 package com.pulse.visuals;
 
-import com.mojang.blaze3d.systems.RenderSystem;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.fabricmc.fabric.api.client.message.v1.ClientSendMessageEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
-import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderContext;
-import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
+import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderContext;
+import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderEvents;
 import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.Click;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.option.KeyBinding;
-import net.minecraft.client.render.*;
+import net.minecraft.client.render.RenderLayer;
+import net.minecraft.client.render.RenderTickCounter;
+import net.minecraft.client.render.VertexConsumer;
+import net.minecraft.client.render.VertexConsumerProvider;
 import net.minecraft.client.util.InputUtil;
 import net.minecraft.client.util.math.MatrixStack;
 import net.minecraft.entity.LivingEntity;
@@ -23,6 +26,7 @@ import net.minecraft.item.Items;
 import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.text.Text;
 import net.minecraft.util.ActionResult;
+import net.minecraft.util.Identifier;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
@@ -70,11 +74,12 @@ public class PulseVisualsClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
+        KeyBinding.Category category = KeyBinding.Category.create(Identifier.of("pulsevisuals", "main"));
         openGuiKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.pulsevisuals.gui",
                 InputUtil.Type.KEYSYM,
                 GLFW.GLFW_KEY_RIGHT_SHIFT,
-                "category.pulsevisuals"
+                category
         ));
 
         ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
@@ -136,32 +141,33 @@ public class PulseVisualsClient implements ClientModInitializer {
                 currentTarget = null;
             }
 
+            Vec3d playerPos = client.player.getEntityPos();
             if (jumpCirclesEnabled && wasOnGround && !client.player.isOnGround() && client.player.getVelocity().y > 0) {
-                jumpCircles.add(new JumpCircle(client.player.getPos()));
+                jumpCircles.add(new JumpCircle(playerPos));
             }
             wasOnGround = client.player.isOnGround();
 
             if (trailsEnabled && client.player.getVelocity().horizontalLengthSquared() > 0.002) {
-                trailPoints.add(new TrailPoint(client.player.getPos().add(0, 0.1, 0)));
+                trailPoints.add(new TrailPoint(playerPos.add(0, 0.1, 0)));
             }
         });
-
         AttackEntityCallback.EVENT.register((player, world, hand, entity, hitResult) -> {
-            if (world.isClient && entity instanceof LivingEntity living) {
+            if (world.isClient() && entity instanceof LivingEntity living) {
                 if (currentTarget != living) animatedHp = living.getHealth();
                 currentTarget = living;
                 lastAttackTime = System.currentTimeMillis();
 
                 if (hitParticlesEnabled) {
+                    Vec3d center = living.getEntityPos().add(0, living.getHeight() / 2.0, 0);
                     for (int i = 0; i < 24; i++) {
-                        hitParticles.add(new HitParticle(living.getPos().add(0, living.getHeight() / 2.0, 0)));
+                        hitParticles.add(new HitParticle(center));
                     }
                 }
             }
             return ActionResult.PASS;
         });
 
-        WorldRenderEvents.AFTER_TRANSLUCENT.register(this::renderWorldVisuals);
+        WorldRenderEvents.AFTER_ENTITIES.register(this::renderWorldVisuals);
         HudRenderCallback.EVENT.register(this::renderHud);
     }
 
@@ -172,7 +178,7 @@ public class PulseVisualsClient implements ClientModInitializer {
         String[] args = cmd.split(" ");
         if (args.length >= 3 && args[1].equalsIgnoreCase("add")) {
             String name = cmd.substring(9).trim();
-            Vec3d pos = client.player.getPos();
+            Vec3d pos = client.player.getEntityPos();
             waypoints.removeIf(w -> w.name.equalsIgnoreCase(name));
             waypoints.add(new Waypoint(name, pos, false, 0));
             client.player.sendMessage(Text.literal("§d[Pulse] §fМетка §d" + name + " §fдобавлена."), false);
@@ -203,7 +209,7 @@ public class PulseVisualsClient implements ClientModInitializer {
             lastAttackTime = System.currentTimeMillis();
 
             Vec3d eyesPos = client.player.getEyePos();
-            Vec3d targetPos = nearest.getPos().add(0, nearest.getHeight() * 0.65, 0);
+            Vec3d targetPos = nearest.getEntityPos().add(0, nearest.getHeight() * 0.65, 0);
             double diffX = targetPos.x - eyesPos.x;
             double diffY = targetPos.y - eyesPos.y;
             double diffZ = targetPos.z - eyesPos.z;
@@ -211,6 +217,7 @@ public class PulseVisualsClient implements ClientModInitializer {
 
             float targetYaw = (float) Math.toDegrees(Math.atan2(diffZ, diffX)) - 90.0f;
             float targetPitch = (float) -Math.toDegrees(Math.atan2(diffY, diffXZ));
+
             client.player.setYaw(MathHelper.lerpAngleDegrees(0.25f, client.player.getYaw(), targetYaw));
             client.player.setPitch(MathHelper.lerp(0.25f, client.player.getPitch(), targetPitch));
         } else if (currentTarget != null && client.player.distanceTo(currentTarget) > maxRange) {
@@ -257,43 +264,43 @@ public class PulseVisualsClient implements ClientModInitializer {
         MinecraftClient client = MinecraftClient.getInstance();
         if (client.player == null || client.world == null) return;
 
-        MatrixStack matrices = context.matrixStack();
-        Vec3d cam = context.camera().getPos();
-        float tickDelta = context.tickCounter().getTickDelta(true);
+        MatrixStack matrices = context.matrices();
+        VertexConsumerProvider consumers = context.consumers();
+        if (matrices == null || consumers == null) return;
+
+        Vec3d cam = client.gameRenderer.getCamera().getPos();
+        float tickDelta = client.getRenderTickCounter().getTickDelta(true);
 
         matrices.push();
         matrices.translate(-cam.x, -cam.y, -cam.z);
 
-        RenderSystem.enableBlend();
-        RenderSystem.defaultBlendFunc();
-        RenderSystem.disableCull();
-        RenderSystem.disableDepthTest();
-        RenderSystem.setShader(GameRenderer::getPositionColorProgram);
+        VertexConsumer lines = consumers.getBuffer(RenderLayer.getLines());
 
         if (waypointsEnabled) {
             for (Waypoint wp : waypoints) {
-                drawBeaconBeam(matrices, wp.pos, wp.isEvent);
-                drawNeonRing(matrices, wp.pos, 0.85f, 0.9f);
+                drawBeaconLines(matrices, lines, wp.pos, wp.isEvent);
+                drawNeonRingLines(matrices, lines, wp.pos, 0.85f, 0.9f);
             }
         }
+
         if (trueSightEnabled) {
             for (PlayerEntity player : client.world.getPlayers()) {
                 if (player != client.player && player.isAlive() && player.isInvisible()) {
                     Vec3d lerpedPos = player.getLerpedPos(tickDelta);
-                    Box box = player.getBoundingBox().offset(lerpedPos.subtract(player.getPos()));
-                    drawInvisibleBox(matrices, box);
+                    Box box = player.getBoundingBox().offset(lerpedPos.subtract(player.getEntityPos()));
+                    drawBoxLines(matrices, lines, box);
                 }
             }
         }
 
         if (trailsEnabled && trailPoints.size() > 1) {
             trailPoints.removeIf(p -> p.getProgress() >= 1.0f);
-            drawTrailRibbon(matrices);
+            drawTrailLines(matrices, lines);
         }
 
         if (chinaHatEnabled && !client.options.getPerspective().isFirstPerson()) {
             Vec3d headPos = client.player.getLerpedPos(tickDelta).add(0, client.player.getHeight() + 0.08, 0);
-            drawChinaHat(matrices, headPos);
+            drawChinaHatLines(matrices, lines, headPos);
         }
 
         if (jumpCirclesEnabled) {
@@ -306,8 +313,8 @@ public class PulseVisualsClient implements ClientModInitializer {
                     continue;
                 }
                 float alpha = (1.0f - progress) * 0.9f;
-                drawNeonRing(matrices, circle.pos, 0.25f + progress * 1.6f, alpha);
-                drawNeonRing(matrices, circle.pos, 0.15f + progress * 1.1f, alpha * 0.6f);
+                drawNeonRingLines(matrices, lines, circle.pos, 0.25f + progress * 1.6f, alpha);
+                drawNeonRingLines(matrices, lines, circle.pos, 0.15f + progress * 1.1f, alpha * 0.6f);
             }
         }
 
@@ -315,8 +322,8 @@ public class PulseVisualsClient implements ClientModInitializer {
             double time = System.currentTimeMillis() / 280.0;
             double h = currentTarget.getHeight();
             Vec3d targetPos = currentTarget.getLerpedPos(tickDelta);
-            drawNeonRing(matrices, targetPos.add(0, (Math.sin(time) * 0.5 + 0.5) * h, 0), 0.72f, 0.9f);
-            drawNeonRing(matrices, targetPos.add(0, (Math.cos(time) * 0.5 + 0.5) * h, 0), 0.72f, 0.5f);
+            drawNeonRingLines(matrices, lines, targetPos.add(0, (Math.sin(time) * 0.5 + 0.5) * h, 0), 0.72f, 0.9f);
+            drawNeonRingLines(matrices, lines, targetPos.add(0, (Math.cos(time) * 0.5 + 0.5) * h, 0), 0.72f, 0.5f);
         }
 
         if (hitParticlesEnabled) {
@@ -327,125 +334,97 @@ public class PulseVisualsClient implements ClientModInitializer {
                     partIt.remove();
                     continue;
                 }
-                drawParticlePoint(matrices, p.pos, p.alpha);
+                drawParticleCross(matrices, lines, p.pos, p.alpha);
             }
         }
 
-        RenderSystem.enableDepthTest();
-        RenderSystem.enableCull();
-        RenderSystem.disableBlend();
         matrices.pop();
     }
-    private void drawBeaconBeam(MatrixStack matrices, Vec3d pos, boolean isEvent) {
-        Matrix4f matrix = matrices.peek().getPositionMatrix();
-        Tessellator tessellator = Tessellator.getInstance();
-        BufferBuilder buffer = tessellator.begin(VertexFormat.DrawMode.QUADS, VertexFormats.POSITION_COLOR);
-        Color col = isEvent ? new Color(1.0f, 0.3f, 0.3f) : getThemeColor(1.0f);
-        float r = col.getRed() / 255f, g = col.getGreen() / 255f, b = col.getBlue() / 255f;
-
-        float w = 0.18f;
-        float x = (float) pos.x, y1 = (float) pos.y, y2 = y1 + 120.0f, z = (float) pos.z;
-
-        buffer.vertex(matrix, x - w, y1, z - w).color(r, g, b, 0.45f);
-        buffer.vertex(matrix, x - w, y2, z - w).color(r, g, b, 0.0f);
-        buffer.vertex(matrix, x + w, y2, z - w).color(r, g, b, 0.0f);
-        buffer.vertex(matrix, x + w, y1, z - w).color(r, g, b, 0.45f);
-
-        buffer.vertex(matrix, x + w, y1, z - w).color(r, g, b, 0.45f);
-        buffer.vertex(matrix, x + w, y2, z - w).color(r, g, b, 0.0f);
-        buffer.vertex(matrix, x + w, y2, z + w).color(r, g, b, 0.0f);
-        buffer.vertex(matrix, x + w, y1, z + w).color(r, g, b, 0.45f);
-
-        buffer.vertex(matrix, x + w, y1, z + w).color(r, g, b, 0.45f);
-        buffer.vertex(matrix, x + w, y2, z + w).color(r, g, b, 0.0f);
-        buffer.vertex(matrix, x - w, y2, z + w).color(r, g, b, 0.0f);
-        buffer.vertex(matrix, x - w, y1, z + w).color(r, g, b, 0.45f);
-
-        buffer.vertex(matrix, x - w, y1, z + w).color(r, g, b, 0.45f);
-        buffer.vertex(matrix, x - w, y2, z + w).color(r, g, b, 0.0f);
-        buffer.vertex(matrix, x - w, y2, z - w).color(r, g, b, 0.0f);
-        buffer.vertex(matrix, x - w, y1, z - w).color(r, g, b, 0.45f);
-
-        BufferRenderer.drawWithGlobalProgram(buffer.end());
+    private void line(Matrix4f mat, VertexConsumer vc, float x1, float y1, float z1, float x2, float y2, float z2, float r, float g, float b, float a) {
+        float dx = x2 - x1, dy = y2 - y1, dz = z2 - z1;
+        float len = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (len == 0) len = 1;
+        vc.vertex(mat, x1, y1, z1).color(r, g, b, a).normal(dx / len, dy / len, dz / len);
+        vc.vertex(mat, x2, y2, z2).color(r, g, b, a).normal(dx / len, dy / len, dz / len);
     }
 
-    private void drawInvisibleBox(MatrixStack matrices, Box box) {
-        Matrix4f matrix = matrices.peek().getPositionMatrix();
-        Tessellator tessellator = Tessellator.getInstance();
-        BufferBuilder buffer = tessellator.begin(VertexFormat.DrawMode.QUADS, VertexFormats.POSITION_COLOR);
+    private void drawBeaconLines(MatrixStack matrices, VertexConsumer vc, Vec3d pos, boolean isEvent) {
+        Matrix4f mat = matrices.peek().getPositionMatrix();
+        Color col = isEvent ? new Color(1.0f, 0.25f, 0.25f) : getThemeColor(1.0f);
+        float r = col.getRed() / 255f, g = col.getGreen() / 255f, b = col.getBlue() / 255f;
+        float x = (float) pos.x, y1 = (float) pos.y, y2 = y1 + 120.0f, z = (float) pos.z, w = 0.25f;
+        line(mat, vc, x - w, y1, z - w, x - w, y2, z - w, r, g, b, 0.9f);
+        line(mat, vc, x + w, y1, z - w, x + w, y2, z - w, r, g, b, 0.9f);
+        line(mat, vc, x + w, y1, z + w, x + w, y2, z + w, r, g, b, 0.9f);
+        line(mat, vc, x - w, y1, z + w, x - w, y2, z + w, r, g, b, 0.9f);
+    }
+
+    private void drawBoxLines(MatrixStack matrices, VertexConsumer vc, Box box) {
+        Matrix4f mat = matrices.peek().getPositionMatrix();
         Color col = getThemeColor(1.0f);
-        float r = col.getRed() / 255f, g = col.getGreen() / 255f, b = col.getBlue() / 255f, a = 0.28f;
+        float r = col.getRed() / 255f, g = col.getGreen() / 255f, b = col.getBlue() / 255f, a = 0.95f;
         float x1 = (float) box.minX, y1 = (float) box.minY, z1 = (float) box.minZ;
         float x2 = (float) box.maxX, y2 = (float) box.maxY, z2 = (float) box.maxZ;
-
-        buffer.vertex(matrix, x1, y1, z1).color(r, g, b, a); buffer.vertex(matrix, x2, y1, z1).color(r, g, b, a);
-        buffer.vertex(matrix, x2, y1, z2).color(r, g, b, a); buffer.vertex(matrix, x1, y1, z2).color(r, g, b, a);
-        buffer.vertex(matrix, x1, y2, z1).color(r, g, b, a); buffer.vertex(matrix, x1, y2, z2).color(r, g, b, a);
-        buffer.vertex(matrix, x2, y2, z2).color(r, g, b, a); buffer.vertex(matrix, x2, y2, z1).color(r, g, b, a);
-        buffer.vertex(matrix, x1, y1, z1).color(r, g, b, a); buffer.vertex(matrix, x1, y2, z1).color(r, g, b, a);
-        buffer.vertex(matrix, x2, y2, z1).color(r, g, b, a); buffer.vertex(matrix, x2, y1, z1).color(r, g, b, a);
-        buffer.vertex(matrix, x2, y1, z1).color(r, g, b, a); buffer.vertex(matrix, x2, y2, z1).color(r, g, b, a);
-        buffer.vertex(matrix, x2, y2, z2).color(r, g, b, a); buffer.vertex(matrix, x2, y1, z2).color(r, g, b, a);
-        buffer.vertex(matrix, x1, y1, z2).color(r, g, b, a); buffer.vertex(matrix, x2, y1, z2).color(r, g, b, a);
-        buffer.vertex(matrix, x2, y2, z2).color(r, g, b, a); buffer.vertex(matrix, x1, y2, z2).color(r, g, b, a);
-        buffer.vertex(matrix, x1, y1, z1).color(r, g, b, a); buffer.vertex(matrix, x1, y1, z2).color(r, g, b, a);
-        buffer.vertex(matrix, x1, y2, z2).color(r, g, b, a); buffer.vertex(matrix, x1, y2, z1).color(r, g, b, a);
-        BufferRenderer.drawWithGlobalProgram(buffer.end());
+        line(mat, vc, x1, y1, z1, x2, y1, z1, r, g, b, a); line(mat, vc, x2, y1, z1, x2, y1, z2, r, g, b, a);
+        line(mat, vc, x2, y1, z2, x1, y1, z2, r, g, b, a); line(mat, vc, x1, y1, z2, x1, y1, z1, r, g, b, a);
+        line(mat, vc, x1, y2, z1, x2, y2, z1, r, g, b, a); line(mat, vc, x2, y2, z1, x2, y2, z2, r, g, b, a);
+        line(mat, vc, x2, y2, z2, x1, y2, z2, r, g, b, a); line(mat, vc, x1, y2, z2, x1, y2, z1, r, g, b, a);
+        line(mat, vc, x1, y1, z1, x1, y2, z1, r, g, b, a); line(mat, vc, x2, y1, z1, x2, y2, z1, r, g, b, a);
+        line(mat, vc, x2, y1, z2, x2, y2, z2, r, g, b, a); line(mat, vc, x1, y1, z2, x1, y2, z2, r, g, b, a);
     }
 
-    private void drawTrailRibbon(MatrixStack matrices) {
-        Matrix4f matrix = matrices.peek().getPositionMatrix();
-        Tessellator tessellator = Tessellator.getInstance();
-        BufferBuilder buffer = tessellator.begin(VertexFormat.DrawMode.TRIANGLE_STRIP, VertexFormats.POSITION_COLOR);
-        Color col = getThemeColor(1.0f);
-        for (TrailPoint pt : trailPoints) {
-            float alpha = (1.0f - pt.getProgress()) * 0.65f;
-            buffer.vertex(matrix, (float) pt.pos.x, (float) pt.pos.y, (float) pt.pos.z).color(col.getRed() / 255f, col.getGreen() / 255f, col.getBlue() / 255f, alpha);
-            buffer.vertex(matrix, (float) pt.pos.x, (float) pt.pos.y + 0.65f, (float) pt.pos.z).color(col.getRed() / 255f, col.getGreen() / 255f, col.getBlue() / 255f, 0.0f);
-        }
-        BufferRenderer.drawWithGlobalProgram(buffer.end());
-    }
-
-    private void drawChinaHat(MatrixStack matrices, Vec3d topPos) {
-        Matrix4f matrix = matrices.peek().getPositionMatrix();
-        Tessellator tessellator = Tessellator.getInstance();
-        BufferBuilder buffer = tessellator.begin(VertexFormat.DrawMode.TRIANGLE_FAN, VertexFormats.POSITION_COLOR);
+    private void drawTrailLines(MatrixStack matrices, VertexConsumer vc) {
+        Matrix4f mat = matrices.peek().getPositionMatrix();
         Color col = getThemeColor(1.0f);
         float r = col.getRed() / 255f, g = col.getGreen() / 255f, b = col.getBlue() / 255f;
-        buffer.vertex(matrix, (float) topPos.x, (float) topPos.y + 0.28f, (float) topPos.z).color(r, g, b, 0.75f);
-        for (int i = 0; i <= 48; i++) {
-            double angle = 2 * Math.PI * i / 48;
-            buffer.vertex(matrix, (float) (topPos.x + Math.cos(angle) * 0.58f), (float) topPos.y, (float) (topPos.z + Math.sin(angle) * 0.58f)).color(r, g, b, 0.2f);
+        for (int i = 0; i < trailPoints.size() - 1; i++) {
+            TrailPoint p1 = trailPoints.get(i), p2 = trailPoints.get(i + 1);
+            float a = (1.0f - p1.getProgress()) * 0.9f;
+            line(mat, vc, (float) p1.pos.x, (float) p1.pos.y, (float) p1.pos.z, (float) p2.pos.x, (float) p2.pos.y, (float) p2.pos.z, r, g, b, a);
+            line(mat, vc, (float) p1.pos.x, (float) p1.pos.y + 0.5f, (float) p1.pos.z, (float) p2.pos.x, (float) p2.pos.y + 0.5f, (float) p2.pos.z, r, g, b, a * 0.5f);
         }
-        BufferRenderer.drawWithGlobalProgram(buffer.end());
     }
 
-    private void drawNeonRing(MatrixStack matrices, Vec3d center, float radius, float alpha) {
-        Matrix4f matrix = matrices.peek().getPositionMatrix();
-        Tessellator tessellator = Tessellator.getInstance();
-        BufferBuilder buffer = tessellator.begin(VertexFormat.DrawMode.TRIANGLE_STRIP, VertexFormats.POSITION_COLOR);
+    private void drawChinaHatLines(MatrixStack matrices, VertexConsumer vc, Vec3d topPos) {
+        Matrix4f mat = matrices.peek().getPositionMatrix();
         Color col = getThemeColor(1.0f);
         float r = col.getRed() / 255f, g = col.getGreen() / 255f, b = col.getBlue() / 255f;
-        for (int i = 0; i <= 60; i++) {
-            double angle = 2 * Math.PI * i / 60;
-            float cos = (float) Math.cos(angle), sin = (float) Math.sin(angle);
-            buffer.vertex(matrix, (float) center.x + cos * radius, (float) center.y + 0.02f, (float) center.z + sin * radius).color(r, g, b, alpha);
-            buffer.vertex(matrix, (float) center.x + cos * (radius + 0.09f), (float) center.y + 0.02f, (float) center.z + sin * (radius + 0.09f)).color(r, g, b, 0.0f);
+        float tx = (float) topPos.x, ty = (float) topPos.y + 0.28f, tz = (float) topPos.z, rad = 0.58f;
+        for (int i = 0; i < 36; i++) {
+            double a1 = 2 * Math.PI * i / 36, a2 = 2 * Math.PI * (i + 1) / 36;
+            float x1 = (float) (topPos.x + Math.cos(a1) * rad), z1 = (float) (topPos.z + Math.sin(a1) * rad);
+            float x2 = (float) (topPos.x + Math.cos(a2) * rad), z2 = (float) (topPos.z + Math.sin(a2) * rad);
+            line(mat, vc, x1, (float) topPos.y, z1, x2, (float) topPos.y, z2, r, g, b, 0.9f);
+            if (i % 3 == 0) line(mat, vc, tx, ty, tz, x1, (float) topPos.y, z1, r, g, b, 0.5f);
         }
-        BufferRenderer.drawWithGlobalProgram(buffer.end());
     }
 
-    private void drawParticlePoint(MatrixStack matrices, Vec3d pos, float alpha) {
-        Matrix4f matrix = matrices.peek().getPositionMatrix();
-        Tessellator tessellator = Tessellator.getInstance();
-        BufferBuilder buffer = tessellator.begin(VertexFormat.DrawMode.QUADS, VertexFormats.POSITION_COLOR);
+    private void drawNeonRingLines(MatrixStack matrices, VertexConsumer vc, Vec3d center, float radius, float alpha) {
+        Matrix4f mat = matrices.peek().getPositionMatrix();
         Color col = getThemeColor(1.0f);
-        float r = col.getRed() / 255f, g = col.getGreen() / 255f, b = col.getBlue() / 255f, s = 0.045f;
-        buffer.vertex(matrix, (float) pos.x - s, (float) pos.y - s, (float) pos.z).color(r, g, b, alpha);
-        buffer.vertex(matrix, (float) pos.x - s, (float) pos.y + s, (float) pos.z).color(r, g, b, alpha);
-        buffer.vertex(matrix, (float) pos.x + s, (float) pos.y + s, (float) pos.z).color(r, g, b, alpha);
-        buffer.vertex(matrix, (float) pos.x + s, (float) pos.y - s, (float) pos.z).color(r, g, b, alpha);
-        BufferRenderer.drawWithGlobalProgram(buffer.end());
+        float r = col.getRed() / 255f, g = col.getGreen() / 255f, b = col.getBlue() / 255f;
+        for (int i = 0; i < 48; i++) {
+            double a1 = 2 * Math.PI * i / 48, a2 = 2 * Math.PI * (i + 1) / 48;
+            line(mat, vc, (float) (center.x + Math.cos(a1) * radius), (float) center.y + 0.03f, (float) (center.z + Math.sin(a1) * radius),
+                          (float) (center.x + Math.cos(a2) * radius), (float) center.y + 0.03f, (float) (center.z + Math.sin(a2) * radius), r, g, b, alpha);
+        }
+    }
+
+    private void drawParticleCross(MatrixStack matrices, VertexConsumer vc, Vec3d pos, float alpha) {
+        Matrix4f mat = matrices.peek().getPositionMatrix();
+        Color col = getThemeColor(1.0f);
+        float r = col.getRed() / 255f, g = col.getGreen() / 255f, b = col.getBlue() / 255f, s = 0.08f;
+        float x = (float) pos.x, y = (float) pos.y, z = (float) pos.z;
+        line(mat, vc, x - s, y, z, x + s, y, z, r, g, b, alpha);
+        line(mat, vc, x, y - s, z, x, y + s, z, r, g, b, alpha);
+        line(mat, vc, x, y, z - s, x, y, z + s, r, g, b, alpha);
+    }
+
+    private void drawNeonRectBorder(DrawContext ctx, int x, int y, int w, int h, int color) {
+        ctx.fill(x, y, x + w, y + 1, color);
+        ctx.fill(x, y + h - 1, x + w, y + h, color);
+        ctx.fill(x, y, x + 1, y + h, color);
+        ctx.fill(x + w - 1, y, x + w, y + h, color);
     }
 
     private void renderHud(DrawContext context, RenderTickCounter tickCounter) {
@@ -455,12 +434,12 @@ public class PulseVisualsClient implements ClientModInitializer {
         if (waypointsEnabled && !waypoints.isEmpty()) {
             int wy = 10;
             context.fill(8, wy - 2, 165, wy + 12 + waypoints.size() * 13, 0xAA0D0916);
-            context.drawBorder(8, wy - 2, 165, wy + 12 + waypoints.size() * 13, getThemeHex(220));
+            drawNeonRectBorder(context, 8, wy - 2, 157, 14 + waypoints.size() * 13, getThemeHex(220));
             context.drawTextWithShadow(client.textRenderer, "§lМЕСТНОСТИ / ЭВЕНТЫ FT", 14, wy, getThemeHex(255));
             wy += 13;
 
             for (Waypoint wp : waypoints) {
-                int dist = (int) client.player.getPos().distanceTo(wp.pos);
+                int dist = (int) client.player.getEntityPos().distanceTo(wp.pos);
                 String timerStr = wp.isEvent ? String.format(" §c[%ds]", wp.getRemainingSeconds()) : "";
                 String line = String.format("§f%s §7(%dm)%s", wp.name, dist, timerStr);
                 context.drawTextWithShadow(client.textRenderer, line, 14, wy, 0xFFFFFFFF);
@@ -481,7 +460,7 @@ public class PulseVisualsClient implements ClientModInitializer {
         float hpRatio = MathHelper.clamp(animatedHp / maxHp, 0.0f, 1.0f);
 
         context.fill(x, y, x + boxWidth, y + boxHeight, 0xCC0D0916);
-        context.drawBorder(x, y, boxWidth, boxHeight, getThemeHex(255));
+        drawNeonRectBorder(context, x, y, boxWidth, boxHeight, getThemeHex(255));
 
         String name = currentTarget.getName().getString();
         double dist = client.player.distanceTo(currentTarget);
@@ -500,13 +479,16 @@ public class PulseVisualsClient implements ClientModInitializer {
 
         @Override
         public void render(DrawContext context, int mouseX, int mouseY, float delta) {
-            this.renderBackground(context, mouseX, mouseY, delta);
-
             int panelW = 200, panelH = 338;
             int px = (this.width - panelW) / 2, py = (this.height - panelH) / 2;
 
             context.fill(px, py, px + panelW, py + panelH, 0xE60E0A18);
-            context.drawBorder(px, py, panelW, panelH, getThemeHex(255));
+            int borderCol = getThemeHex(255);
+            context.fill(px, py, px + panelW, py + 1, borderCol);
+            context.fill(px, py + panelH - 1, px + panelW, py + panelH, borderCol);
+            context.fill(px, py, px + 1, py + panelH, borderCol);
+            context.fill(px + panelW - 1, py, px + panelW, py + panelH, borderCol);
+
             context.fill(px, py, px + panelW, py + 24, getThemeHex(180));
             context.drawCenteredTextWithShadow(this.textRenderer, "§lPULSE VISUALS §r§7FT 1.21.11", px + panelW / 2, py + 8, 0xFFFFFFFF);
 
@@ -525,8 +507,8 @@ public class PulseVisualsClient implements ClientModInitializer {
 
             String[] themeNames = {"Тема: Pulse Purple", "Тема: Cyber Pink", "Тема: Aqua Blue"};
             drawModuleButton(context, themeNames[themeIndex], true, x, py + 302, btnW, mouseX, mouseY);
+            super.render(context, mouseX, mouseY, delta);
         }
-
 
         private void drawModuleButton(DrawContext ctx, String label, boolean active, int x, int y, int w, int mx, int my) {
             boolean hovered = mx >= x && mx <= x + w && my >= y && my <= y + 20;
@@ -536,7 +518,8 @@ public class PulseVisualsClient implements ClientModInitializer {
         }
 
         @Override
-        public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        public boolean mouseClicked(Click click, boolean doubled) {
+            double mouseX = click.x(), mouseY = click.y();
             int panelW = 200, panelH = 338;
             int px = (this.width - panelW) / 2, py = (this.height - panelH) / 2;
             int x = px + 10, w = panelW - 20;
@@ -555,7 +538,7 @@ public class PulseVisualsClient implements ClientModInitializer {
                 else if (mouseY >= py + 272 && mouseY <= py + 292) autoSwapTotemEnabled = !autoSwapTotemEnabled;
                 else if (mouseY >= py + 302 && mouseY <= py + 322) themeIndex = (themeIndex + 1) % 3;
             }
-            return super.mouseClicked(mouseX, mouseY, button);
+            return super.mouseClicked(click, doubled);
         }
 
         @Override
@@ -575,13 +558,8 @@ public class PulseVisualsClient implements ClientModInitializer {
             this.expireAt = durationMs > 0 ? System.currentTimeMillis() + durationMs : 0;
         }
 
-        boolean isExpired() {
-            return isEvent && expireAt > 0 && System.currentTimeMillis() > expireAt;
-        }
-
-        long getRemainingSeconds() {
-            return Math.max(0, (expireAt - System.currentTimeMillis()) / 1000);
-        }
+        boolean isExpired() { return isEvent && expireAt > 0 && System.currentTimeMillis() > expireAt; }
+        long getRemainingSeconds() { return Math.max(0, (expireAt - System.currentTimeMillis()) / 1000); }
     }
 
     private static class JumpCircle {
