@@ -237,6 +237,146 @@ public class PulseVisualsClient implements ClientModInitializer {
         float xInc = dx / steps, yInc = dy / steps, x = x1, y = y1;
         for (int i = 0; i <= steps; i++) { ctx.fill((int) x, (int) y, (int) x + 2, (int) y + 2, color); x += xInc; y += yInc; }
     }
+    private void renderAllSafely(DrawContext ctx, RenderTickCounter tickCounter) {
+        MinecraftClient client = MinecraftClient.getInstance();
+        if (client.player == null || client.world == null) return;
+        try {
+            float td = tickCounter.getTickProgress(true);
+            int sw = client.getWindow().getScaledWidth(), sh = client.getWindow().getScaledHeight();
+
+            if (jumpCircles) {
+                Iterator<JumpCircle> it = circlesList.iterator();
+                while (it.hasNext()) {
+                    JumpCircle c = it.next();
+                    float p = c.getProgress();
+                    if (p >= 1.0f) { it.remove(); continue; }
+                    int a = (int) ((1.0f - p) * 230);
+                    float r = (0.3f + p * 1.5f) * circleScale;
+                    drawWorldRing(ctx, client, c.pos, r, getAccentColor(a));
+                    drawWorldRing(ctx, client, c.pos, r * 0.7f, getAccentColor(a / 2));
+                }
+            }
+
+            if (targetEsp && currentTarget != null && currentTarget.isAlive()) {
+                double t = System.currentTimeMillis() / 280.0, h = currentTarget.getHeight();
+                Vec3d tp = currentTarget.getLerpedPos(td);
+                drawWorldRing(ctx, client, tp.add(0, (Math.sin(t) * 0.5 + 0.5) * h, 0), 0.72f, getAccentColor(240));
+                drawWorldRing(ctx, client, tp.add(0, (Math.cos(t) * 0.5 + 0.5) * h, 0), 0.72f, getAccentColor(140));
+            }
+
+            if (trails && trailList.size() > 1) {
+                trailList.removeIf(p -> p.getProgress() >= 1.0f);
+                for (int i = 0; i < trailList.size() - 1; i++) {
+                    TrailPoint p1 = trailList.get(i), p2 = trailList.get(i + 1);
+                    Vec3d s1 = worldToScreen(client, p1.pos), s2 = worldToScreen(client, p2.pos);
+                    if (s1 != null && s2 != null) drawLine2D(ctx, (float) s1.x, (float) s1.y, (float) s2.x, (float) s2.y, getAccentColor((int) ((1f - p1.getProgress()) * 220)));
+                }
+            }
+
+            if (chinaHat && !client.options.getPerspective().isFirstPerson()) {
+                drawWorldRing(ctx, client, client.player.getLerpedPos(td).add(0, client.player.getHeight() + 0.08, 0), 0.55f, getAccentColor(230));
+            }
+
+            if (hitParticles) {
+                Iterator<HitParticle> it = particlesList.iterator();
+                while (it.hasNext()) {
+                    HitParticle p = it.next();
+                    if (!p.update()) { it.remove(); continue; }
+                    Vec3d sp = worldToScreen(client, p.pos);
+                    if (sp != null) ctx.fill((int) sp.x - 2, (int) sp.y - 2, (int) sp.x + 2, (int) sp.y + 2, getAccentColor((int) (p.alpha * 255)));
+                }
+            }
+
+            for (PlayerEntity p : client.world.getPlayers()) {
+                if (p == client.player || !p.isAlive()) continue;
+                Vec3d lp = p.getLerpedPos(td);
+                if (trueSight && p.isInvisible()) {
+                    Vec3d bot = worldToScreen(client, lp), top = worldToScreen(client, lp.add(0, p.getHeight(), 0));
+                    if (bot != null && top != null) {
+                        int h = (int) Math.abs(bot.y - top.y), w = h / 2;
+                        drawNeonBorder(ctx, (int) top.x - w / 2, (int) top.y, w, h, getAccentColor(240));
+                    }
+                }
+                if (nameTags) {
+                    Vec3d tp = worldToScreen(client, lp.add(0, p.getHeight() + 0.35, 0));
+                    if (tp != null) {
+                        String tag = String.format("%s §d%.1f❤ §7[%dm]", p.getName().getString(), p.getHealth(), (int) client.player.distanceTo(p));
+                        int tw = client.textRenderer.getWidth(tag), tx = (int) tp.x - tw / 2, ty = (int) tp.y - 10;
+                        ctx.fill(tx - 3, ty - 2, tx + tw + 3, ty + 10, 0xAA0D0916);
+                        drawNeonBorder(ctx, tx - 3, ty - 2, tw + 6, 12, getAccentColor(180));
+                        ctx.drawTextWithShadow(client.textRenderer, tag, tx, ty, 0xFFFFFFFF);
+                    }
+                }
+            }
+
+            if (waypointsEnabled) {
+                for (Waypoint wp : waypoints) {
+                    Vec3d sp = worldToScreen(client, wp.pos.add(0, 1.5, 0));
+                    if (sp != null) {
+                        int dist = (int) client.player.getEntityPos().distanceTo(wp.pos);
+                        String txt = wp.isEvent ? String.format("§c★ %s §f(%dm) §e[%ds]", wp.name, dist, wp.getRemainingSeconds()) : String.format("§d◆ %s §f(%dm)", wp.name, dist);
+                        int tw = client.textRenderer.getWidth(txt), tx = (int) sp.x - tw / 2, ty = (int) sp.y;
+                        ctx.fill(tx - 4, ty - 2, tx + tw + 4, ty + 11, 0xCC0D0916);
+                        drawNeonBorder(ctx, tx - 4, ty - 2, tw + 8, 13, wp.isEvent ? 0xFFFF4444 : getAccentColor(240));
+                        ctx.drawTextWithShadow(client.textRenderer, txt, tx, ty, 0xFFFFFFFF);
+                    }
+                }
+            }
+
+            if (watermark) {
+                String wm = String.format("§lPULSE VISUALS §r§7| %d FPS | %s", client.getCurrentFps(), client.player.getName().getString());
+                int w = client.textRenderer.getWidth(wm) + 12;
+                ctx.fill(8, 8, 8 + w, 24, 0xCC0D0916);
+                drawNeonBorder(ctx, 8, 8, w, 16, getAccentColor(255));
+                ctx.drawTextWithShadow(client.textRenderer, wm, 14, 12, 0xFFFFFFFF);
+            }
+
+            if (keystrokes) {
+                drawKey(ctx, client, "W", keystrokesX + 22, keystrokesY, client.options.forwardKey.isPressed());
+                drawKey(ctx, client, "A", keystrokesX, keystrokesY + 22, client.options.leftKey.isPressed());
+                drawKey(ctx, client, "S", keystrokesX + 22, keystrokesY + 22, client.options.backKey.isPressed());
+                drawKey(ctx, client, "D", keystrokesX + 44, keystrokesY + 22, client.options.rightKey.isPressed());
+            }
+
+            if (targetHud && ((currentTarget != null && currentTarget.isAlive()) || client.currentScreen instanceof PulseClickGui)) {
+                LivingEntity disp = (currentTarget != null && currentTarget.isAlive()) ? currentTarget : client.player;
+                if (targetHudX == -1) { targetHudX = sw / 2 + 20; targetHudY = sh / 2 - 22; }
+                int bw = 150, bh = 44;
+                animatedHp = MathHelper.lerp(0.15f, animatedHp, disp.getHealth());
+                float ratio = MathHelper.clamp(animatedHp / disp.getMaxHealth(), 0f, 1f);
+                ctx.fill(targetHudX, targetHudY, targetHudX + bw, targetHudY + bh, 0xCC0D0916);
+                drawNeonBorder(ctx, targetHudX, targetHudY, bw, bh, getAccentColor(255));
+                ctx.drawTextWithShadow(client.textRenderer, String.format("%s §7(%.1fm)", disp.getName().getString(), client.player.distanceTo(disp)), targetHudX + 7, targetHudY + 6, 0xFFFFFFFF);
+                ctx.fill(targetHudX + 7, targetHudY + 22, targetHudX + bw - 7, targetHudY + 35, 0xFF1D152E);
+                ctx.fill(targetHudX + 7, targetHudY + 22, targetHudX + 7 + (int) ((bw - 14) * ratio), targetHudY + 35, getAccentColor(255));
+                String hpStr = String.format("%.1f / %.0f HP", disp.getHealth(), disp.getMaxHealth());
+                ctx.drawTextWithShadow(client.textRenderer, hpStr, targetHudX + (bw - client.textRenderer.getWidth(hpStr)) / 2, targetHudY + 24, 0xFFFFFFFF);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void drawWorldRing(DrawContext ctx, MinecraftClient client, Vec3d center, float radius, int color) {
+        Vec3d prev = null;
+        for (int i = 0; i <= 32; i++) {
+            double ang = 2 * Math.PI * i / 32;
+            Vec3d pt = worldToScreen(client, center.add(Math.cos(ang) * radius, 0.04, Math.sin(ang) * radius));
+            if (pt != null && prev != null) drawLine2D(ctx, (float) prev.x, (float) prev.y, (float) pt.x, (float) pt.y, color);
+            prev = pt;
+        }
+    }
+
+    private void drawKey(DrawContext ctx, MinecraftClient client, String label, int x, int y, boolean pressed) {
+        ctx.fill(x, y, x + 20, y + 20, pressed ? getAccentColor(200) : 0xAA0D0916);
+        drawNeonBorder(ctx, x, y, 20, 20, getAccentColor(200));
+        ctx.drawCenteredTextWithShadow(client.textRenderer, label, x + 10, y + 6, 0xFFFFFFFF);
+    }
+
+    private static void drawNeonBorder(DrawContext ctx, int x, int y, int w, int h, int col) {
+        ctx.fill(x, y, x + w, y + 1, col);
+        ctx.fill(x, y + h - 1, x + w, y + h, col);
+        ctx.fill(x, y, x + 1, y + h, col);
+        ctx.fill(x + w - 1, y, x + w, y + h, col);
+    }
 
     private static class PulseClickGui extends Screen {
         private int activeTab = 0;
@@ -397,3 +537,4 @@ public class PulseVisualsClient implements ClientModInitializer {
         boolean update() { pos = pos.add(vel); vel = vel.multiply(0.94).add(0, -0.004, 0); alpha -= 0.025f; return alpha > 0; }
     }
 }
+
