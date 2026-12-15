@@ -274,7 +274,7 @@ public class PulseVisualsClient implements ClientModInitializer {
         matrices.push();
         matrices.translate(-cam.x, -cam.y, -cam.z);
 
-        VertexConsumer lines = consumers.getBuffer(RenderLayers.getLines());
+        VertexConsumer lines = consumers.getBuffer(RenderLayers.lines());
 
         if (waypointsEnabled) {
             for (Waypoint wp : waypoints) {
