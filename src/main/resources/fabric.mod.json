@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "pulsevisuals",
+  "version": "1.0.0",
+  "name": "Pulse Visuals",
+  "description": "PvP Visuals & FT Events",
+  "authors": ["Custom"],
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.pulse.visuals.PulseVisualsClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "~1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
